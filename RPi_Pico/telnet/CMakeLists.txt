@@ -76,9 +76,12 @@ target_link_libraries(OpenLibCLI
 # Nothing in this demo shows the engine's tick timing (cli_tick_stats_get()): left out.
 target_compile_definitions(OpenLibCLI PRIVATE CLI_ENABLE_TIMMING_STATS=0)
 
-# The CLI runs on core 0's stack. The SDK reserves 2 KB for it, less than a command that
-# prints needs with the desktop cli_config.h (a 1 KB output line, printf, lwIP and the USB
-# interrupt): reserve the whole 4 KB scratch bank the stack lives in.
+# The CLI runs on core 0's stack, which starts at the top of the 4 KB SCRATCH_Y bank and
+# grows down. A command that prints uses more than the SDK's 2 KB default with the desktop
+# cli_config.h (a 1 KB output line, printf, lwIP and the USB interrupt). This reserves the
+# whole bank for the stack, so the linker places nothing else in it (and a stack guard, when
+# PICO_USE_STACK_GUARDS is on, goes at its bottom). It is a link-time reservation: it does
+# not move or enlarge the stack itself.
 target_compile_definitions(OpenLibCLI PRIVATE PICO_STACK_SIZE=0x1000)
 
 # Enable USB CDC serial (required for stdio over USB)

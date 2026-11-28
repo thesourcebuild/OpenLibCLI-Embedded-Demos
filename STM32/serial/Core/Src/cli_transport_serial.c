@@ -116,15 +116,25 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
 /**
  * @brief HAL error callback (replaces the HAL's weak one): keeps the reception going.
  *
- * Runs in the UART interrupt. An overrun ends the reception (the byte that came in
- * meanwhile is lost); a noise, framing or parity error does not (the byte is delivered
- * and the reception goes on). The reception is started again only when it ended.
+ * Runs in the UART interrupt. An error reported with a received byte (noise, framing,
+ * parity, or an overrun, which loses the byte that came in while that one waited) does not
+ * end the reception: the HAL hands the byte over first (@c HAL_UART_RxCpltCallback(),
+ * which starts the next reception), so nothing is left to do here.
+ *
+ * An overrun reported with no byte waiting ends the reception, which is started again
+ * here. Its overrun flag is cleared first (status, then data register read): left set, it
+ * raises the interrupt again as soon as the reception restarts, over and over until the
+ * next byte arrives, and the main loop does not run. A byte that has come in by now is
+ * left to the reception, which reads it and clears the flag with it.
  *
  * @param[in] huart UART that reported the error.
  */
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart) {
   if ((huart != NULL) && (huart == s_stm32_huart) && (huart->RxState == HAL_UART_STATE_READY)) {
+    if (!__HAL_UART_GET_FLAG(huart, UART_FLAG_RXNE)) {
+      __HAL_UART_CLEAR_OREFLAG(huart);
+    }
     stm32_serial_rx_start(huart);
   }
 }
