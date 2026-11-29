@@ -42,12 +42,19 @@
 #define TELNET_WONT 252U
 #define TELNET_WILL 251U
 #define TELNET_SB   250U
+#define TELNET_EL   248U /* Erase Line */
+#define TELNET_EC   247U /* Erase Character */
+#define TELNET_AYT  246U /* Are You There */
 #define TELNET_SE   240U
 
 #define TELNET_OPT_ECHO     1U
 #define TELNET_OPT_SGA      3U
 #define TELNET_OPT_NAWS     31U
 #define TELNET_OPT_LINEMODE 34U
+
+#define TELNET_PENDING_ECHO 0x01U /* our WILL ECHO is awaiting DO / DONT */
+#define TELNET_PENDING_SGA  0x02U /* our WILL SGA is awaiting DO / DONT */
+#define TELNET_PENDING_NAWS 0x04U /* our DO NAWS is awaiting WILL / WONT */
 
 #define TELNET_STATE_NORMAL 0U
 #define TELNET_STATE_IAC    1U
@@ -94,6 +101,7 @@ static const uint8_t s_telnet_negotiation[] = {
 
 static Client *telnet_client_from_ctx(cli_telnet_ctx_struct_t *ctx);
 static cli_transport_ret_t telnet_send_all(Client *client, const uint8_t *buf, cli_transport_buflen_t len);
+static bool cli_telnet_option_update(cli_telnet_ctx_struct_t *ctx, bool *enabled, uint8_t bit, bool enable);
 static void cli_telnet_respond(cli_telnet_ctx_struct_t *ctx, uint8_t verb, uint8_t opt);
 static bool cli_telnet_process_byte(cli_telnet_ctx_struct_t *ctx, uint8_t byte, uint8_t *out);
 static void cli_telnet_sb_byte(cli_telnet_ctx_struct_t *ctx, uint8_t byte);
@@ -148,7 +156,7 @@ void cli_transport_telnet_set_client(cli_telnet_ctx_struct_t *ctx, void *client_
     ctx->local_echo = false;
     ctx->local_sga = false;
     ctx->remote_naws = false;
-    ctx->remote_linemode_rejected = false;
+    ctx->pending = 0U;
     ctx->rx_len = 0;
     ctx->rx_pos = 0;
   }
@@ -159,10 +167,9 @@ void cli_transport_telnet_negotiate(cli_telnet_ctx_struct_t *ctx) {
   if (client) {
     if (telnet_send_all(client, s_telnet_negotiation, (cli_transport_buflen_t)sizeof(s_telnet_negotiation)) >= 0) {
       ctx->negotiated = true;
-      ctx->local_echo = true;
-      ctx->local_sga = true;
-      ctx->remote_linemode_rejected = true;
-      ctx->remote_naws = true;
+      /* Options take effect only once the peer answers (RFC 1143); until then the requests
+       * are pending. DONT LINEMODE asks for the default state and expects no answer. */
+      ctx->pending = (uint8_t)(TELNET_PENDING_ECHO | TELNET_PENDING_SGA | TELNET_PENDING_NAWS);
     }
   }
 }
@@ -279,7 +286,39 @@ static cli_transport_ret_t telnet_send_all(Client *client, const uint8_t *buf, c
 }
 
 /**
+ * @brief Apply a peer's answer or request for one option we track (RFC 1143).
+ * @param[in,out] ctx      Telnet context (pending request bits).
+ * @param[in,out] enabled  The option's current state.
+ * @param[in]     bit      The option's @c TELNET_PENDING_* bit.
+ * @param[in]     enable   @c true for DO / WILL, @c false for DONT / WONT.
+ * @return @c true when a reply must be sent (a new request that changes the state); answers
+ *         to our own pending requests and redundant requests get none.
+ */
+static bool cli_telnet_option_update(cli_telnet_ctx_struct_t *ctx, bool *enabled, uint8_t bit, bool enable) {
+  bool reply = false;
+
+  if ((ctx->pending & bit) != 0U) {
+    /* Answer to our request: accept the peer's decision, never acknowledge it. */
+    ctx->pending = (uint8_t)(ctx->pending & (uint8_t)~bit);
+    *enabled = enable;
+  } else if (*enabled != enable) {
+    /* The peer asks for a change: agree, and confirm it. */
+    *enabled = enable;
+    reply = true;
+  } else {
+    /* Already in the requested state: no reply (prevents negotiation loops). */
+  }
+
+  return reply;
+}
+
+/**
  * @brief Respond to an incoming IAC option negotiation request.
+ *
+ * ECHO and SGA (performed here) and NAWS (performed by the peer) are supported and tracked;
+ * every other option stays disabled: a request to enable it is refused, a request to disable
+ * it needs no reply.
+ *
  * @param[in] ctx  Telnet context.
  * @param[in] verb Telnet verb byte.
  * @param[in] opt  Telnet option byte.
@@ -287,76 +326,43 @@ static cli_transport_ret_t telnet_send_all(Client *client, const uint8_t *buf, c
 static void cli_telnet_respond(cli_telnet_ctx_struct_t *ctx, uint8_t verb, uint8_t opt) {
   Client *client = telnet_client_from_ctx(ctx);
   uint8_t response[3];
-  bool send_response = true;
+  bool send_response = false;
+  bool enable = (verb == TELNET_DO || verb == TELNET_WILL);
 
-  if (client) {
-    response[0] = TELNET_IAC;
+  response[0] = TELNET_IAC;
 
-    switch (verb) {
-    case TELNET_DO:
-      if (opt == TELNET_OPT_ECHO) {
-        if (ctx->local_echo) {
-          send_response = false;
-        } else {
-          ctx->local_echo = true;
-          response[1] = TELNET_WILL;
-        }
-      } else if (opt == TELNET_OPT_SGA) {
-        if (ctx->local_sga) {
-          send_response = false;
-        } else {
-          ctx->local_sga = true;
-          response[1] = TELNET_WILL;
-        }
-      } else {
-        response[1] = TELNET_WONT;
-      }
-      break;
-    case TELNET_DONT:
-      if (opt == TELNET_OPT_ECHO && ctx->local_echo) {
-        ctx->local_echo = false;
-        response[1] = TELNET_WONT;
-      } else if (opt == TELNET_OPT_SGA && ctx->local_sga) {
-        ctx->local_sga = false;
-        response[1] = TELNET_WONT;
-      } else {
-        send_response = false;
-      }
-      break;
-    case TELNET_WILL:
-      if (opt == TELNET_OPT_NAWS) {
-        if (ctx->remote_naws) {
-          send_response = false;
-        } else {
-          ctx->remote_naws = true;
-          response[1] = TELNET_DO;
-        }
-      } else if (opt == TELNET_OPT_LINEMODE && ctx->remote_linemode_rejected) {
-        send_response = false;
-      } else {
-        if (opt == TELNET_OPT_LINEMODE) {
-          ctx->remote_linemode_rejected = true;
-        }
-        response[1] = TELNET_DONT;
-      }
-      break;
-    case TELNET_WONT:
-      if (opt == TELNET_OPT_NAWS && ctx->remote_naws) {
-        ctx->remote_naws = false;
-        response[1] = TELNET_DONT;
-      } else {
-        send_response = false;
-      }
-      break;
-    default:
-      send_response = false;
-      break;
+  switch (verb) {
+  case TELNET_DO:
+  case TELNET_DONT:
+    /* Options this end would perform. */
+    if (opt == TELNET_OPT_ECHO) {
+      send_response = cli_telnet_option_update(ctx, &ctx->local_echo, TELNET_PENDING_ECHO, enable);
+    } else if (opt == TELNET_OPT_SGA) {
+      send_response = cli_telnet_option_update(ctx, &ctx->local_sga, TELNET_PENDING_SGA, enable);
+    } else {
+      send_response = enable; /* refuse DO; DONT for a disabled option needs no reply */
+      enable = false;
     }
-
-    if (send_response) {
-      response[2] = opt;
-      (void)telnet_send_all(client, response, 3);
+    response[1] = enable ? TELNET_WILL : TELNET_WONT;
+    break;
+  case TELNET_WILL:
+  case TELNET_WONT:
+    /* Options the peer would perform. */
+    if (opt == TELNET_OPT_NAWS) {
+      send_response = cli_telnet_option_update(ctx, &ctx->remote_naws, TELNET_PENDING_NAWS, enable);
+    } else {
+      send_response = enable; /* refuse WILL (LINEMODE too); WONT needs no reply */
+      enable = false;
     }
+    response[1] = enable ? TELNET_DO : TELNET_DONT;
+    break;
+  default:
+    break;
+  }
+
+  if (send_response && client) {
+    response[2] = opt;
+    (void)telnet_send_all(client, response, 3);
   }
 }
 
@@ -396,6 +402,24 @@ static bool cli_telnet_process_byte(cli_telnet_ctx_struct_t *ctx, uint8_t byte, 
       ctx->state = TELNET_STATE_SB;
       ctx->sb_len = 0;
     } else {
+      /* Editing commands become the line editor's keys (Backspace, Ctrl-U); "are you there"
+       * is answered with a bell, which leaves the line being edited intact. Others (NOP, GA,
+       * IP, AO, BRK, DM) mean nothing to a line editor. */
+      if (byte == TELNET_EC) {
+        *out = 0x08U;
+        stored = true;
+      } else if (byte == TELNET_EL) {
+        *out = 0x15U;
+        stored = true;
+      } else if (byte == TELNET_AYT) {
+        static const uint8_t bell = 0x07U;
+        Client *client = telnet_client_from_ctx(ctx);
+        if (client) {
+          (void)telnet_send_all(client, &bell, 1);
+        }
+      } else {
+        /* Ignored. */
+      }
       ctx->state = TELNET_STATE_NORMAL;
     }
     break;

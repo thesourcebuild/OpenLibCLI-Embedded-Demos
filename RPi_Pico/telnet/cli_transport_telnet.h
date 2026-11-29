@@ -27,11 +27,11 @@ typedef struct {
   bool window_width_due;    /* window_width still waits for the input sent before it */
   uint16_t window_width_at; /* how much of rx_buf that input is */
   cli_struct_t *cli;     /* session told about window size changes, or NULL */
-  bool negotiated;
-  bool local_echo;
-  bool local_sga;
-  bool remote_naws;
-  bool remote_linemode_rejected;
+  bool negotiated;       /* the initial option requests have been sent */
+  bool local_echo;       /* the peer agreed that this end echoes */
+  bool local_sga;        /* the peer agreed to suppress-go-ahead here */
+  bool remote_naws;      /* the peer agreed to send its window size */
+  uint8_t pending;       /* our option requests still awaiting an answer (RFC 1143) */
   uint8_t rx_buf[256];   /* decoded input for the CLI engine */
   uint16_t rx_len;
   uint16_t rx_pos;

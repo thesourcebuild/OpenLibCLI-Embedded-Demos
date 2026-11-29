@@ -15,5 +15,6 @@
     "--query-driver=**",
     "--compile-commands-dir=i:\\openlibcli-project\\OpenLibCLI-Embedded-Demos\\ESP32\\telnet\\build"
   ],
-  "idf.flashType": "UART"
+  "idf.flashType": "UART",
+  "idf.port": "COM6"
 }
