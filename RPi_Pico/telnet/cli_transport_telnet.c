@@ -21,6 +21,7 @@
 #define TELNET_EL   248U /* Erase Line */
 #define TELNET_EC   247U /* Erase Character */
 #define TELNET_AYT  246U /* Are You There */
+#define TELNET_NOP  241U /* No Operation */
 #define TELNET_SE   240U
 
 #define TELNET_OPT_ECHO     1U
@@ -187,6 +188,18 @@ void cli_transport_telnet_set_session(cli_telnet_ctx_t *ctx, cli_struct_t *cli)
     if (cli != NULL && ctx->window_width > 0U) {
       cli_set_terminal_width(cli, ctx->window_width);
     }
+  }
+}
+
+void cli_transport_telnet_probe(cli_telnet_ctx_t *ctx)
+{
+  /* A client that still has the connection ignores NOP (RFC 854). One that has dropped it
+   * (it reconnected after an outage) answers the segment with a reset: tcp_err_cb() then
+   * clears the connection and the session ends on its next engine run. */
+  static const uint8_t nop[2] = {TELNET_IAC, TELNET_NOP};
+
+  if (ctx && telnet_send_all(ctx, nop, (int)sizeof(nop)) >= 0) {
+    (void)telnet_output(ctx);
   }
 }
 

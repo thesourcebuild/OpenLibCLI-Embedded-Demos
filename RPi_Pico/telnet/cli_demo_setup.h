@@ -18,6 +18,9 @@ bool cli_demo_client_waiting(void);
 void cli_demo_setup(void);
 void cli_demo_poll(void);
 void cli_demo_shutdown(void);
+/* Check that the session's client still has the connection (main loop): one that has
+ * dropped it answers with a reset, and the session ends on a following cli_demo_poll(). */
+void cli_demo_probe(void);
 uint8_t cli_demo_is_running(void);
 
 #ifdef __cplusplus

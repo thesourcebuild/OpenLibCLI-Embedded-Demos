@@ -217,6 +217,14 @@ void cli_demo_shutdown(void)
   }
 }
 
+void cli_demo_probe(void)
+{
+  if (s_client_state == CLI_DEMO_CLIENT_SESSION)
+  {
+    cli_transport_telnet_probe(&s_telnet_ctx);
+  }
+}
+
 uint8_t cli_demo_is_running(void)
 {
   return (s_client_state == CLI_DEMO_CLIENT_SESSION) ? 1U : 0U;

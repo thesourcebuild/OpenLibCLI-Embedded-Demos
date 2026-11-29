@@ -58,6 +58,11 @@ void cli_transport_telnet_set_session(cli_telnet_ctx_t *ctx, cli_struct_t *cli);
 /* Close the client connection (if any) and free the input still queued. */
 void cli_transport_telnet_close(cli_telnet_ctx_t *ctx);
 
+/* Check that the client still has the connection: sends a telnet NOP, which a live client
+ * ignores and a client that has dropped the connection answers with a reset (the session
+ * then ends). Main loop only, between engine runs: it is output like any other. */
+void cli_transport_telnet_probe(cli_telnet_ctx_t *ctx);
+
 bool cli_transport_telnet_client_connected(const cli_telnet_ctx_t *ctx);
 
 int8_t cli_telnet_handler(cli_telnet_ctx_t *ctx);
