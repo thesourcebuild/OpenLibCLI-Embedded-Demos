@@ -104,6 +104,7 @@ static cli_transport_ret_t telnet_send_all(Client *client, const uint8_t *buf, c
 static bool cli_telnet_option_update(cli_telnet_ctx_struct_t *ctx, bool *enabled, uint8_t bit, bool enable);
 static void cli_telnet_respond(cli_telnet_ctx_struct_t *ctx, uint8_t verb, uint8_t opt);
 static bool cli_telnet_process_byte(cli_telnet_ctx_struct_t *ctx, uint8_t byte, uint8_t *out);
+static bool cli_telnet_command(cli_telnet_ctx_struct_t *ctx, uint8_t byte, uint8_t *out);
 static void cli_telnet_sb_byte(cli_telnet_ctx_struct_t *ctx, uint8_t byte);
 static void cli_telnet_sb_end(cli_telnet_ctx_struct_t *ctx);
 static void cli_telnet_width_deliver(cli_telnet_ctx_struct_t *ctx);
@@ -390,38 +391,7 @@ static bool cli_telnet_process_byte(cli_telnet_ctx_struct_t *ctx, uint8_t byte, 
     break;
 
   case TELNET_STATE_IAC:
-    if (byte == TELNET_IAC) {
-      *out = 0xFF;
-      ctx->state = TELNET_STATE_NORMAL;
-      stored = true;
-    } else if (byte == TELNET_DO || byte == TELNET_DONT || byte == TELNET_WILL ||
-               byte == TELNET_WONT) {
-      ctx->verb = byte;
-      ctx->state = TELNET_STATE_VERB;
-    } else if (byte == TELNET_SB) {
-      ctx->state = TELNET_STATE_SB;
-      ctx->sb_len = 0;
-    } else {
-      /* Editing commands become the line editor's keys (Backspace, Ctrl-U); "are you there"
-       * is answered with a bell, which leaves the line being edited intact. Others (NOP, GA,
-       * IP, AO, BRK, DM) mean nothing to a line editor. */
-      if (byte == TELNET_EC) {
-        *out = 0x08U;
-        stored = true;
-      } else if (byte == TELNET_EL) {
-        *out = 0x15U;
-        stored = true;
-      } else if (byte == TELNET_AYT) {
-        static const uint8_t bell = 0x07U;
-        Client *client = telnet_client_from_ctx(ctx);
-        if (client) {
-          (void)telnet_send_all(client, &bell, 1);
-        }
-      } else {
-        /* Ignored. */
-      }
-      ctx->state = TELNET_STATE_NORMAL;
-    }
+    stored = cli_telnet_command(ctx, byte, out);
     break;
 
   case TELNET_STATE_VERB:
@@ -446,15 +416,63 @@ static bool cli_telnet_process_byte(cli_telnet_ctx_struct_t *ctx, uint8_t byte, 
       ctx->state = TELNET_STATE_SB;
       cli_telnet_sb_byte(ctx, 0xFFU);
     } else {
-      /* IAC <command> inside SB: the block was never terminated; resume normal parsing. */
-      ctx->state = TELNET_STATE_IAC;
-      stored = cli_telnet_process_byte(ctx, byte, out);
+      /* IAC <command> inside SB: the block was never terminated. The command is handled as
+       * after any IAC, which ends the block. */
+      stored = cli_telnet_command(ctx, byte, out);
     }
     break;
 
   default:
     ctx->state = TELNET_STATE_NORMAL;
     break;
+  }
+
+  return stored;
+}
+
+/**
+ * @brief Act on the byte that follows an @c IAC.
+ *
+ * Used in the @c IAC state, and for an @c IAC followed by a command inside a sub-negotiation
+ * that was never terminated with @c IAC @c SE.
+ *
+ * @param[in,out] ctx   Telnet context.
+ * @param[in]     byte  The byte after @c IAC.
+ * @param[out]    out   Receives the data byte, when there is one.
+ *
+ * @return @c true when a data byte was stored in @p out.
+ */
+static bool cli_telnet_command(cli_telnet_ctx_struct_t *ctx, uint8_t byte, uint8_t *out) {
+  bool stored = false;
+
+  ctx->state = TELNET_STATE_NORMAL;
+  if (byte == TELNET_IAC) {
+    *out = 0xFF;
+    stored = true;
+  } else if (byte == TELNET_DO || byte == TELNET_DONT || byte == TELNET_WILL ||
+             byte == TELNET_WONT) {
+    ctx->verb = byte;
+    ctx->state = TELNET_STATE_VERB;
+  } else if (byte == TELNET_SB) {
+    ctx->state = TELNET_STATE_SB;
+    ctx->sb_len = 0;
+  } else if (byte == TELNET_EC) {
+    /* Editing commands become the line editor's keys (Backspace, Ctrl-U); "are you there"
+     * is answered with a bell, which leaves the line being edited intact. Others (NOP, GA,
+     * IP, AO, BRK, DM) mean nothing to a line editor. */
+    *out = 0x08U;
+    stored = true;
+  } else if (byte == TELNET_EL) {
+    *out = 0x15U;
+    stored = true;
+  } else if (byte == TELNET_AYT) {
+    static const uint8_t bell = 0x07U;
+    Client *client = telnet_client_from_ctx(ctx);
+    if (client) {
+      (void)telnet_send_all(client, &bell, 1);
+    }
+  } else {
+    /* Ignored. */
   }
 
   return stored;

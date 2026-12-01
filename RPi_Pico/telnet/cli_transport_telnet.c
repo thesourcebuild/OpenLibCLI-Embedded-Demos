@@ -86,6 +86,7 @@ static err_t telnet_output(cli_telnet_ctx_t *ctx);
 static bool telnet_option_update(cli_telnet_ctx_t *ctx, bool *enabled, uint8_t bit, bool enable);
 static void telnet_respond(cli_telnet_ctx_t *ctx, uint8_t verb, uint8_t opt);
 static bool telnet_process_byte(cli_telnet_ctx_t *ctx, uint8_t byte, uint8_t *out);
+static bool telnet_command(cli_telnet_ctx_t *ctx, uint8_t byte, uint8_t *out);
 static void telnet_sb_byte(cli_telnet_ctx_t *ctx, uint8_t byte);
 static void telnet_sb_end(cli_telnet_ctx_t *ctx);
 static void telnet_width_deliver(cli_telnet_ctx_t *ctx);
@@ -419,37 +420,7 @@ static bool telnet_process_byte(cli_telnet_ctx_t *ctx, uint8_t byte, uint8_t *ou
     break;
 
   case TELNET_STATE_IAC:
-    if (byte == TELNET_IAC) {
-      *out = 0xFF;
-      ctx->state = TELNET_STATE_NORMAL;
-      stored = true;
-    } else if (byte == TELNET_DO || byte == TELNET_DONT ||
-               byte == TELNET_WILL || byte == TELNET_WONT) {
-      ctx->verb = byte;
-      ctx->state = TELNET_STATE_VERB;
-    } else if (byte == TELNET_SB) {
-      ctx->state = TELNET_STATE_SB;
-      ctx->sb_len = 0;
-    } else {
-      /* Editing commands become the line editor's keys (Backspace, Ctrl-U); "are you there"
-       * is answered with a bell, which leaves the line being edited intact. Others (NOP, GA,
-       * IP, AO, BRK, DM) mean nothing to a line editor. */
-      if (byte == TELNET_EC) {
-        *out = 0x08U;
-        stored = true;
-      } else if (byte == TELNET_EL) {
-        *out = 0x15U;
-        stored = true;
-      } else if (byte == TELNET_AYT) {
-        static const uint8_t bell = 0x07U;
-        if (telnet_send_all(ctx, &bell, 1) >= 0) {
-          (void)telnet_output(ctx);
-        }
-      } else {
-        /* Ignored. */
-      }
-      ctx->state = TELNET_STATE_NORMAL;
-    }
+    stored = telnet_command(ctx, byte, out);
     break;
 
   case TELNET_STATE_VERB:
@@ -474,15 +445,54 @@ static bool telnet_process_byte(cli_telnet_ctx_t *ctx, uint8_t byte, uint8_t *ou
       ctx->state = TELNET_STATE_SB;
       telnet_sb_byte(ctx, 0xFFU);
     } else {
-      /* IAC <command> inside SB: the block was never terminated; resume normal parsing. */
-      ctx->state = TELNET_STATE_IAC;
-      stored = telnet_process_byte(ctx, byte, out);
+      /* IAC <command> inside SB: the block was never terminated. The command is handled as
+       * after any IAC, which ends the block. */
+      stored = telnet_command(ctx, byte, out);
     }
     break;
 
   default:
     ctx->state = TELNET_STATE_NORMAL;
     break;
+  }
+
+  return stored;
+}
+
+/* Act on the byte that follows an IAC: in the IAC state, and for an IAC <command> inside a
+ * sub-negotiation that was never terminated with IAC SE. Returns true when a data byte was
+ * stored in *out. */
+static bool telnet_command(cli_telnet_ctx_t *ctx, uint8_t byte, uint8_t *out)
+{
+  bool stored = false;
+
+  ctx->state = TELNET_STATE_NORMAL;
+  if (byte == TELNET_IAC) {
+    *out = 0xFF;
+    stored = true;
+  } else if (byte == TELNET_DO || byte == TELNET_DONT ||
+             byte == TELNET_WILL || byte == TELNET_WONT) {
+    ctx->verb = byte;
+    ctx->state = TELNET_STATE_VERB;
+  } else if (byte == TELNET_SB) {
+    ctx->state = TELNET_STATE_SB;
+    ctx->sb_len = 0;
+  } else if (byte == TELNET_EC) {
+    /* Editing commands become the line editor's keys (Backspace, Ctrl-U); "are you there"
+     * is answered with a bell, which leaves the line being edited intact. Others (NOP, GA,
+     * IP, AO, BRK, DM) mean nothing to a line editor. */
+    *out = 0x08U;
+    stored = true;
+  } else if (byte == TELNET_EL) {
+    *out = 0x15U;
+    stored = true;
+  } else if (byte == TELNET_AYT) {
+    static const uint8_t bell = 0x07U;
+    if (telnet_send_all(ctx, &bell, 1) >= 0) {
+      (void)telnet_output(ctx);
+    }
+  } else {
+    /* Ignored. */
   }
 
   return stored;
